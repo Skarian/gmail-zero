@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.gmail-zero/connector-batch.schema.json",
+  "title": "Gmail Zero Connector Import Batch",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["source", "exportedAt", "messages"],
+  "properties": {
+    "version": { "type": "string" },
+    "source": { "const": "codex-gmail-connector" },
+    "query": { "type": "string" },
+    "pageToken": { "type": ["string", "null"] },
+    "nextPageToken": { "type": ["string", "null"] },
+    "exportedAt": { "type": "string" },
+    "labels": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          { "type": "string" },
+          {
+            "type": "object",
+            "required": ["name"],
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string" },
+              "type": { "type": "string" },
+              "messagesTotal": { "type": "number" },
+              "threadsTotal": { "type": "number" }
+            }
+          }
+        ]
+      }
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "additionalProperties": true,
+        "properties": {
+          "id": { "type": "string" },
+          "threadId": { "type": "string" },
+          "from_": { "type": "string" },
+          "to": { "type": "array", "items": { "type": "string" } },
+          "cc": { "type": "array", "items": { "type": "string" } },
+          "bcc": { "type": "array", "items": { "type": "string" } },
+          "subject": { "type": "string" },
+          "snippet": { "type": "string" },
+          "body": { "type": "string" },
+          "labels": { "type": "array", "items": { "type": "string" } },
+          "email_ts": { "type": "string" },
+          "has_attachment": { "type": "boolean" },
+          "attachments": { "type": "array" },
+          "display_url": { "type": "string" },
+          "display_title": { "type": "string" }
+        }
+      }
+    }
+  }
+}

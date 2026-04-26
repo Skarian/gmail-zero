@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.gmail-zero/plan.schema.json",
+  "title": "Gmail Zero Plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "snapshotId", "labelWikiVersion", "name", "labelsToCreate", "actions"],
+  "properties": {
+    "version": { "const": "0.1" },
+    "snapshotId": { "type": "string", "minLength": 1 },
+    "labelWikiVersion": { "type": "string", "minLength": 1 },
+    "name": { "type": "string", "minLength": 1 },
+    "labelsToCreate": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "status", "reason", "evidenceThreadIds", "policyJustification"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "status": {
+            "type": "string",
+            "enum": ["candidate", "provisional", "active", "protected", "deprecated", "merged"]
+          },
+          "reason": { "type": "string", "minLength": 1 },
+          "evidenceThreadIds": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "policyJustification": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": { "$ref": "action.schema.json" }
+    }
+  }
+}

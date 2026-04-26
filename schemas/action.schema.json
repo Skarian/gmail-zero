@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.gmail-zero/action.schema.json",
+  "title": "Gmail Zero Action",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "confidence", "risk", "reason"],
+  "properties": {
+    "threadId": { "type": "string", "minLength": 1 },
+    "messageId": { "type": "string", "minLength": 1 },
+    "status": {
+      "type": "string",
+      "enum": ["proposed", "review", "approved", "rejected", "applied", "failed"]
+    },
+    "addLabels": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": []
+    },
+    "removeLabels": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "default": []
+    },
+    "archive": { "type": "boolean", "default": false },
+    "trash": { "type": "boolean", "default": false },
+    "markRead": { "type": "boolean" },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "risk": { "type": "string", "enum": ["low", "medium", "high"] },
+    "reason": { "type": "string", "minLength": 1 },
+    "ruleId": { "type": "string", "minLength": 1 }
+  },
+  "anyOf": [
+    { "required": ["threadId"] },
+    { "required": ["messageId"] }
+  ],
+  "not": {
+    "required": ["permanentDelete"]
+  }
+}

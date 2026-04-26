@@ -1,0 +1,28 @@
+{
+  "name": "gmail-zero",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Codex-operated, local-first Gmail cleanup using the Codex Gmail connector and SQLite.",
+  "scripts": {
+    "gz": "node scripts/gmail-zero.mjs",
+    "health": "node scripts/gmail-zero.mjs health --json",
+    "cleanup:init": "node scripts/gmail-zero.mjs cleanup init --json",
+    "cleanup:status": "node scripts/gmail-zero.mjs cleanup status --json",
+    "cleanup:sync": "node scripts/gmail-zero.mjs cleanup sync --json",
+    "cleanup:export": "node scripts/gmail-zero.mjs cleanup export --max-pages 1 --json",
+    "cleanup:analyze": "node scripts/gmail-zero.mjs cleanup analyze --json",
+    "cleanup:cluster": "node scripts/gmail-zero.mjs cleanup cluster --json",
+    "cleanup:preview": "node scripts/gmail-zero.mjs cleanup preview",
+    "cleanup:handoff": "node scripts/gmail-zero.mjs cleanup handoff --json",
+    "plan:init": "node scripts/gmail-zero.mjs plan init --out data/plan.json",
+    "plan:validate": "node scripts/gmail-zero.mjs plan validate data/plan.json --json",
+    "report": "node scripts/gmail-zero.mjs report --plan data/plan.json --out data/reports/report.html"
+  },
+  "dependencies": {
+    "better-sqlite3": "^11.8.1"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

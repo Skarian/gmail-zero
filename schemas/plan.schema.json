@@ -34,6 +34,37 @@
     "actions": {
       "type": "array",
       "items": { "$ref": "action.schema.json" }
+    },
+    "approvalBatches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["approvedAt", "approvedBy", "sourcePlan", "selector", "approvedActions", "note"],
+        "properties": {
+          "approvedAt": { "type": "string", "minLength": 1 },
+          "approvedBy": { "type": "string", "minLength": 1 },
+          "sourcePlan": { "type": "string", "minLength": 1 },
+          "selector": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "rule": { "type": ["string", "null"] },
+              "label": { "type": ["string", "null"] },
+              "threadIds": {
+                "type": "array",
+                "items": { "type": "string", "minLength": 1 }
+              },
+              "all": { "type": "boolean" },
+              "limit": { "type": "integer", "minimum": 1 },
+              "minConfidence": { "type": "number", "minimum": 0, "maximum": 1 },
+              "maxRisk": { "type": "string", "enum": ["low", "medium", "high"] }
+            }
+          },
+          "approvedActions": { "type": "integer", "minimum": 0 },
+          "note": { "type": "string", "minLength": 1 }
+        }
+      }
     }
   }
 }

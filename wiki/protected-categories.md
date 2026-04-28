@@ -1,8 +1,10 @@
 # Caution Categories
 
-Trash is globally disabled by default. These categories add caution signals, which block trash and weak broad changes. They do not automatically block labeling or archive proposals when the sender/template is clear and historical.
+These categories block trash and weak broad changes. They do not automatically block evidence-backed labeling or archive proposals.
 
-Keep this file generic. User-specific protected labels belong in `private/wiki/protected-categories.md`.
+Keep this file generic. User-specific protected labels and senders belong in `private/wiki/protected-categories.md`.
+
+## Categories
 
 - finance
 - tax
@@ -16,6 +18,14 @@ Keep this file generic. User-specific protected labels belong in `private/wiki/p
 - work
 - family
 - travel booking
-- receipt with warranty/return value
+- receipt with warranty or return value
 - account login/security alert
-- personal/sensitive product categories
+- personal or sensitive product categories
+
+## Handling
+
+- Do not use trash/delete; the apply runner rejects trash/delete actions.
+- Prefer exact rules for sparse or sensitive messages.
+- Use risk, confidence, and reason metadata.
+- Ask the user before broad mutations.
+- Preserve provenance/source labels unless removal is explicitly approved.

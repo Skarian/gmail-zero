@@ -1,28 +1,28 @@
 # Sender Memory
 
-Public sender-memory template. Keep this file free of real user sender names, private domains, email addresses, or mailbox-specific label decisions.
+Public template for sender/domain rules.
 
-Store user-specific sender memory in `private/wiki/sender-memory.md`.
+Do not put real senders, private domains, email addresses, or mailbox-specific decisions in this file. Store those in `private/wiki/sender-memory.md`.
 
-## Sender Rule Template
+## Template
 
-Use one row per sender/domain after user confirmation or strong repeated evidence.
-
-| Sender or Domain Type | Default Label | Default Action | Confidence | Evidence | Exceptions |
+| Sender or domain type | Default label | Default action | Confidence | Evidence | Exceptions |
 | --- | --- | --- | --- | --- | --- |
 | newsletter sender | Newsletters | archive-after-label | medium | recurring digest/unsubscribe template | active work or personal senders need caution |
-| receipt sender | Shopping/Receipts | archive-after-label | medium | order/receipt/payment template | warranty, return, fraud, or action-required messages need caution |
+| receipt sender | Shopping/Receipts | archive-after-label | medium | order/payment template | warranty, return, fraud, or action-required threads need caution |
+| security sender | Security/Account Alerts | caution | medium | login, password, device, verification template | do not bulk archive recent/actionable alerts without confirmation |
 
-Default action values:
+## Default Actions
 
 - `keep-in-inbox`
 - `archive-after-label`
 - `caution`
+- `covered-no-op`
+- `exact-rule-required`
 
-Rules:
+## Rules
 
-- Do not put real user senders or domains in this public file.
 - Do not mark a sender `archive-after-label` when messages may be personally actionable unless confirmed.
-- Financial, legal, medical, identity, security, work, family, and travel-booking senders default to caution.
-- If a sender has mixed content, split by subject/template in `thread-memory.md` instead of overgeneralizing.
-- Do not use trash actions for any sender.
+- Protected-category senders default to caution.
+- If a sender has mixed content, split by subject/body template instead of using one broad sender rule.
+- Do not use trash/delete; the apply runner rejects trash/delete actions.

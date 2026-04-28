@@ -12,6 +12,8 @@
     "query": { "type": "string", "minLength": 1 },
     "snapshotId": { "type": "string", "minLength": 1 },
     "source": { "type": "string", "minLength": 1 },
+    "reviewedRules": { "type": "integer", "minimum": 0 },
+    "fallbackAllowed": { "type": "boolean" },
     "contract": {
       "type": "object",
       "additionalProperties": true
@@ -27,7 +29,9 @@
         "coveredNoOp": { "type": "integer", "minimum": 0 },
         "unclassified": { "type": "integer", "minimum": 0 },
         "inboxProposedArchive": { "type": "integer", "minimum": 0 },
-        "inboxLeftInReview": { "type": "integer", "minimum": 0 }
+        "inboxLeftInReview": { "type": "integer", "minimum": 0 },
+        "archivedUnlabeledCurrent": { "type": "integer", "minimum": 0 },
+        "archivedUnlabeledAfterPlan": { "type": "integer", "minimum": 0 }
       }
     },
     "threads": {
@@ -50,6 +54,15 @@
             "type": "array",
             "items": { "type": "string", "minLength": 1 }
           },
+          "addLabels": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "removeLabels": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "archive": { "type": "boolean" },
           "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
           "risk": { "type": "string", "enum": ["low", "medium", "high"] },
           "reason": { "type": "string", "minLength": 1 },

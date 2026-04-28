@@ -24,11 +24,18 @@
     },
     "archive": { "type": "boolean", "default": false },
     "trash": { "type": "boolean", "default": false },
-    "markRead": { "type": "boolean" },
+    "markRead": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true, apply execute removes Gmail's UNREAD label from the message."
+    },
     "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
     "risk": { "type": "string", "enum": ["low", "medium", "high"] },
     "reason": { "type": "string", "minLength": 1 },
-    "ruleId": { "type": "string", "minLength": 1 }
+    "ruleId": { "type": "string", "minLength": 1 },
+    "approvedAt": { "type": "string", "minLength": 1 },
+    "approvedBy": { "type": "string", "minLength": 1 },
+    "approvalReason": { "type": "string", "minLength": 1 }
   },
   "anyOf": [
     { "required": ["threadId"] },

@@ -1,101 +1,169 @@
 # Decision Rules
 
-Public cleanup rules for Gmail Zero. Keep this file generic and safe for a public repository.
+Generic cleanup rules for Gmail Zero. Keep this file public-safe.
 
-User-specific mailbox decisions, concrete personal labels, sender names, family labels, private domains, and one-off examples must go under `private/wiki/` or generated ignored `data/` artifacts.
+User-specific labels, sender names, private domains, family names, mailbox examples, and cleanup preferences belong in ignored `private/wiki/`.
 
-## Global Cleanup Rules
+## Workflows
 
-- Never propose or apply trash actions for this user unless the project policy is explicitly changed.
-- Use archive with concrete labels instead of trash.
-- Do not use generic review parking for uncertainty in mailbox-cleanup output.
-- Never permanently delete.
+Gmail Zero has two primary agent workflows:
+
+- **Inbox Cleanup**: everyday cleanup for current Inbox mail. Archived mail outside the selected scope is out of scope unless the user asks to include it.
+- **Mailbox Cleanup**: heavy cleanup for Inbox plus archived received mail. Every chosen-scope thread must be accounted for.
+
+These are agent workflow concepts, not separate native CLI modes. The agent should ask enough questions to choose the workflow and record the decision in run continuity before planning.
+
+## Global Rules
+
 - Preserve retrieval value.
-
-## Archive Safety
-
-- Archive only when the thread is no longer actionable and future Inbox visibility is not needed.
-
-## Trash Safety
-
-- Trash is disabled by default.
-- Junk still gets archived, not trashed.
-
-## User Preferences
-
-Add public-safe generic guidance with `./scripts/gz guidance add`.
-
-Write private user-specific guidance to `private/wiki/decision-rules.md`.
-
-## Label-Learning Workflow
-
-Before creating or applying a large cleanup plan:
-
-1. Ask the user to choose cleanup scope: Inbox plus archive, Inbox only, or archive only.
-2. Reset generated local state and sync the chosen scope into SQLite.
-3. Inspect current mailbox stats, label counts, top senders per label, and representative examples.
-4. Make a best-effort interpretation of existing labels and ask high-leverage questions to crystallize label meaning.
-5. Write user-specific answers to ignored private wiki files, not public wiki files.
-6. Build or refresh `data/clusters.json`.
-7. Ask the user to confirm full-scope processing before launching subagent waves.
-8. Create and maintain a mailbox worklist. Stay focused on closing it before preview or side work.
-9. Use green-team read-only subagents to propose evidence-backed sender/template email-to-label categorizations.
-10. Run a categorization stopgate for every proposed assignment of emails to a label.
-11. Use red-team read-only subagents to attack those categorizations for label-intent mismatch and quality failures.
-12. Reconcile blockers by splitting, relabeling, lowering confidence, asking the user, blocking, or marking covered-no-op.
-13. Convert repeated generic observations into public rules only if they do not reveal private mailbox contents.
-14. Keep genuinely unresolved rules in ignored private notes; do not hide them in the final plan as generic review.
-
-## First-Pass Defaults
-
-- Do not trash.
-- Prefer archive for obvious notifications, newsletters, promotions, and completed receipts only after preview.
-- Add caution signals for recent, financial, legal, medical, identity, security, work, family, and travel-booking messages.
-- Caution blocks trash and weak broad changes, but clear historical templates can still be labeled or archived after preview.
-- Apply existing labels before inventing new labels.
-- If a label already exists and is close enough, prefer using it over creating a sibling.
-
-## Question Style
-
-- Ask in batches of 3-7 high-leverage questions.
-- Phrase questions as proposed rules, for example: "Treat sender/domain X as Label Y and archive after labeling?"
-- Avoid asking about isolated one-off messages unless they reveal a broader rule.
-- Do not paste private examples into public docs when recording answers.
-
-## Red/Green Subagent Operating Model
-
-- Scanner heuristics only create an evidence index.
-- Semantic decisions come from Codex orchestrating read-only green-team and red-team subagents.
-- Codex maintains the mailbox worklist and stays focused on completing it before preview.
-- Green-team subagents propose email-to-label categorization rules by portfolio: commerce/receipts, newsletters/promos, finance/security/travel/legal, and unknown/high-impact clusters.
-- Green-team output must include cluster meaning, proposed label/action, confidence, evidence counts/examples, existing-label distribution, split conditions, alternatives rejected, and ambiguous cases.
-- Red-team subagents audit proposed categorizations for emails that do not match label intent, overbroad labels, mixed clusters, weak evidence, false confidence, protected-category mistakes, bad archive decisions, and generic fallback abuse.
-- Repeat green/red waves until quality gates pass.
-- Plan actions must be evidence-backed. Low-confidence findings can be proposed for preview with explicit risk/confidence, but they must not become executable approvals until validation permits them.
 - Existing labels are evidence, not truth.
-- Archived mail is fully in scope for relabeling and organization.
+- Prefer concrete labels plus archive over deletion.
+- Never permanently delete.
+- Trash/delete actions are rejected by implementation.
+- Do not use generic review parking in final output.
+- Uncertainty becomes a low-confidence proposed action with explicit risk, an explicit blocker recorded outside executable actions, or a user question.
+- Do not approve actions on the user's behalf.
+- Generate and open preview before approval.
+- Preview must reflect the exact proposed action set the user is being asked to approve.
+- Treat custom requests as constraints, not safety bypasses.
 
-## Categorization Quality Gates
+## Status Vocabulary
 
-- Do not call a cleanup complete only because every thread received a broad fallback label.
-- Broad labels such as newsletters, receipts, junk, family, or miscellaneous are temporary triage unless supported by reviewed sender/template evidence or explicit user guidance.
-- Bulk email-to-label assignments require a quality evidence packet: proposed label/action, sender/domain set, normalized template summary, thread count, Inbox/archive split, date range, existing-label distribution, representative examples, rejected alternatives, confidence, risk, and exceptions.
-- Every email-to-label assignment must pass a red/green categorization stopgate: green-team fit case, red-team mismatch challenge, and final verdict of pass, split, relabel, downgrade confidence, ask user, or block.
-- Split mixed clusters before action generation. A sender-wide rule is valid only when the sender/template group is homogeneous.
-- Final preview should expose quality risks: broad-fallback counts, mixed-cluster counts, low-confidence counts, protected-category counts, largest label moves, and largest remove-label moves.
-- Inbox Zero achieved through overbroad archive rules is a failure, not success.
+Valid action statuses are:
 
-## Complete Processing Requirement
+```text
+proposed
+review
+approved
+rejected
+applied
+failed
+```
 
-- Full cleanup passes must cover every imported thread, not only samples or Inbox threads.
-- Every thread should end as `proposed` or `covered-no-op` with an explainable reason in coverage metadata.
-- Use `covered-no-op` for already-correctly-organized threads so coverage is explicit without inventing a mutation.
-- Do not put `covered-no-op` entries in `data/plan.json`; the plan is for proposed mutations.
-- Use `./scripts/gz cleanup coverage --json` to regenerate `data/coverage.json` and `data/plan.json` after reviewer findings are consolidated.
-- Inbox Zero in the preview means every current Inbox thread has a proposed archive action and a concrete target label strategy.
-- Archived historical mail should be organized too; it is not only training data.
-- Long-running multi-agent review waves are acceptable until coverage is complete.
-- Do not generate executable approvals from reviewer output. Approval remains a separate explicit user step.
-- Do not use review status as a generic caution bucket. Caution belongs in risk, confidence, and reason; unresolved review is a blocker, not a deliverable.
-- Do not write final proposed actions from generic fallback rules. Fallbacks can be temporary coverage only until reviewed evidence or user guidance replaces them.
-- Do not write final proposed actions for email-to-label assignments that skipped or failed the categorization stopgate.
+Generated coverage classifications currently include:
+
+```text
+proposed
+review
+covered-no-op
+unclassified
+```
+
+Do not use `blocked` as a formal generated coverage state. Record blockers in continuity, worklist, or private notes and keep them out of executable apply requests.
+
+## Archive Rules
+
+Archive only when:
+
+- the thread has a useful label strategy or reviewed evidence shows no extra retrieval label is needed
+- the thread is not currently actionable
+- future Inbox visibility is not needed
+- protected-category risk has been considered
+- the user has previewed and approved the exact action set or request path plus cap
+
+For Inbox Cleanup, every imported Inbox thread should have an archive proposal unless a rule explicitly sets `keepInbox`, there is covered-no-op evidence, or the agent records an explicit blocker outside the action set.
+
+For Mailbox Cleanup, every Inbox thread in scope should have an archive proposal unless a rule explicitly sets `keepInbox`.
+
+If the user selected archive-to-read, archive actions on Inbox mail should also mark read unless a rule explicitly sets `keepUnread`. `markRead` removes Gmail's `UNREAD` label through the label mutation path.
+
+## Inbox Cleanup Completion
+
+Inbox Cleanup completion is agent-managed narrowed completion. It is ready for preview when:
+
+- every imported Inbox thread has a proposed action, covered-no-op evidence, or an explicit blocker outside the action set
+- every proposed archive action has evidence
+- every email-to-label assignment passed stopgate
+- protected-category items are handled cautiously
+- archived mail outside selected scope is named as out of scope
+- trash/delete count is `0`
+- no action is approved before user approval
+
+## Mailbox Cleanup Completion
+
+Full Mailbox Cleanup is complete when:
+
+- every imported chosen-scope thread is `proposed` or `covered-no-op`
+- `unclassified = 0`
+- unresolved `review` output is `0`
+- broad fallback final-action count = `0`
+- every email-to-label assignment passed stopgate
+- every Inbox thread has an archive strategy unless `keepInbox`
+- archived mail in full scope has a useful label after simulated actions
+- no trash/delete action exists
+- no action is approved before user approval
+
+If the user accepts named blockers as out of scope, keep those blockers outside the executable action set and treat the run as intentionally narrowed or incomplete. Do not claim full Mailbox Cleanup completion if generated coverage still reports `review > 0`.
+
+Full archive completeness gates apply to full Mailbox Cleanup, not to Inbox Cleanup or custom targeted cleanup unless archived mail is part of the declared scope.
+
+## Protected Categories
+
+Treat these as caution categories:
+
+- finance
+- tax
+- legal
+- medical
+- identity
+- security
+- banking
+- insurance
+- employment
+- work
+- family
+- travel booking
+- receipt with warranty or return value
+- account login/security alert
+
+Caution blocks trash and weak broad changes. It does not block evidence-backed labeling or archive proposals.
+
+## Label Learning
+
+Before cleanup plans:
+
+1. choose workflow and scope
+2. record custom constraints in continuity
+3. create or resume a run
+4. sync read-only
+5. inspect stats, labels, senders, and representative clusters
+6. interpret existing labels as evidence
+7. ask high-leverage questions
+8. record user-specific answers privately
+9. cluster by sender/domain/template
+10. review every chosen-scope cluster or declared target set
+11. generate coverage, validate, preview, and ask for feedback
+
+## Reviewer Rules
+
+- Scanner heuristics create evidence; they do not decide.
+- Green-team reviewers propose rules.
+- Red-team reviewers challenge rules.
+- Codex reconciles and records decisions.
+- Reviewer behavior is an operating contract; the CLI cannot enforce reviewer read-only behavior or prove reviewer waves happened.
+- Bulk rules need sender/template evidence.
+- Mixed senders must split by template.
+- Exact thread/message rules beat broad rules.
+- Final plan actions must pass a red/green stopgate.
+- Inbox Cleanup may use lighter reviewer depth, but broad archive decisions and protected categories still require challenge.
+- Mailbox Cleanup should use full reviewer coverage across the chosen scope.
+
+## Coverage Rules
+
+- Normal final coverage requires `reviewed-rules.json`.
+- Fallback/demo/incomplete coverage is diagnostic/bootstrap only.
+- Archived labeled mail can be `covered-no-op` only when reviewed evidence confirms the existing label fits.
+- `plan.json` contains proposed mutations only; covered-no-op entries stay in coverage.
+- A normal proposed plan is not executable as-is.
+- Only approved actions may be included in an executable apply request.
+
+## Preview and Feedback Rules
+
+- Preview must be generated from the exact action set that would be applied.
+- Preview generation validates the plan first; invalid plans block preview.
+- The agent must open the preview when possible.
+- The agent should explain what the preview shows and what feedback is useful.
+- Feedback must update rules, worklist, coverage, or constraints before regenerating preview.
+- Approval must clearly approve the exact previewed action set and caps before actions are marked `approved`.
+- Dry-run is only connector operation-shape validation; it does not replace preview or approval.
+- After dry-run, the agent must restate the request path, operation counts, and cap before asking for final execute confirmation.

@@ -13,11 +13,9 @@
     "cleanup:export": "node scripts/gmail-zero.mjs cleanup export --max-pages 1 --json",
     "cleanup:analyze": "node scripts/gmail-zero.mjs cleanup analyze --json",
     "cleanup:cluster": "node scripts/gmail-zero.mjs cleanup cluster --json",
-    "cleanup:preview": "node scripts/gmail-zero.mjs cleanup preview",
-    "cleanup:handoff": "node scripts/gmail-zero.mjs cleanup handoff --json",
-    "plan:init": "node scripts/gmail-zero.mjs plan init --out data/plan.json",
-    "plan:validate": "node scripts/gmail-zero.mjs plan validate data/plan.json --json",
-    "report": "node scripts/gmail-zero.mjs report --plan data/plan.json --out data/reports/report.html"
+    "cleanup:coverage": "node scripts/gmail-zero.mjs cleanup coverage --json",
+    "cleanup:preview": "node scripts/gmail-zero.mjs cleanup preview --json",
+    "cleanup:handoff": "node scripts/gmail-zero.mjs cleanup handoff --json"
   },
   "dependencies": {
     "better-sqlite3": "^11.8.1"

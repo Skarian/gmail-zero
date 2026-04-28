@@ -4,19 +4,25 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { spawn, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 const DATA_DIR = path.join(ROOT, "data");
-const DB_PATH = path.join(DATA_DIR, "mailbox.sqlite");
-const PLAN_PATH = path.join(DATA_DIR, "plan.json");
-const REPORT_PATH = path.join(DATA_DIR, "reports", "report.html");
-const CLEANUP_STATE_PATH = path.join(DATA_DIR, "cleanup-state.json");
-const PULL_REQUEST_PATH = path.join(DATA_DIR, "connector-pull-request.json");
-const APPLY_REQUEST_PATH = path.join(DATA_DIR, "apply-request.json");
-const CLUSTERS_PATH = path.join(DATA_DIR, "clusters.json");
-const COVERAGE_PATH = path.join(DATA_DIR, "coverage.json");
+const RUNS_DIR = path.join(DATA_DIR, "runs");
+const ACTIVE_RUN_ID = resolveActiveRunId();
+const RUN_DIR = path.join(RUNS_DIR, ACTIVE_RUN_ID);
+const DB_PATH = path.join(RUN_DIR, "mailbox.sqlite");
+const CONTINUITY_PATH = path.join(RUN_DIR, "CONTINUITY.md");
+const PLAN_PATH = path.join(RUN_DIR, "plan.json");
+const REPORT_PATH = path.join(RUN_DIR, "reports", "report.html");
+const CLEANUP_STATE_PATH = path.join(RUN_DIR, "cleanup-state.json");
+const PULL_REQUEST_PATH = path.join(RUN_DIR, "connector-pull-request.json");
+const APPLY_REQUEST_PATH = path.join(RUN_DIR, "apply-request.json");
+const APPLY_LOG_PATH = path.join(RUN_DIR, "apply-log.jsonl");
+const CLUSTERS_PATH = path.join(RUN_DIR, "clusters.json");
+const COVERAGE_PATH = path.join(RUN_DIR, "coverage.json");
+const REVIEWED_RULES_PATH = path.join(RUN_DIR, "reviewed-rules.json");
 const VERSION = "0.1.0";
 const DEFAULT_QUERY = "in:anywhere -in:spam -in:trash";
 const DEFAULT_CLEANUP_QUERY = "in:anywhere -in:spam -in:trash -in:sent -in:drafts";
@@ -57,16 +63,17 @@ Current label tree, label purposes, default actions, and examples.
 
 ## Default Actions
 
-- Protected labels default to review.
-- Newsletters and low-value notifications default to archive after user approval.
-- Do not use trash. Junk still gets archived or reviewed, not trashed.
+- Caution categories use risk/confidence/reason metadata; they are not generic review buckets.
+- Newsletters and low-value notifications default to archive after labeling and explicit user approval.
+- Do not use trash. Junk still gets archived or organized under concrete labels, not trashed.
 `,
   "decision-rules.md": `# Decision Rules
 
 ## Global Cleanup Rules
 
 - Never propose or apply trash actions for this user.
-- Use review for uncertainty.
+- Do not use generic review parking for mailbox cleanup output.
+- Uncertainty must become a concrete evidence-backed proposal or an explicit blocker.
 - Never permanently delete.
 - Preserve retrieval value.
 
@@ -80,7 +87,8 @@ Current label tree, label purposes, default actions, and examples.
 
 ## User Preferences
 
-Add user guidance with \`./scripts/gz guidance add\`.
+Add private user guidance with \`./scripts/gz guidance add\`.
+Use \`./scripts/gz guidance add --public\` only for generic publish-safe guidance.
 `,
   "sender-memory.md": `# Sender Memory
 
@@ -118,7 +126,7 @@ A new label requires at least one:
 `,
   "protected-categories.md": `# Protected Categories
 
-Trash is globally disabled for this user. These categories are additionally high risk and default to review or conservative archive handling:
+Trash is globally disabled for this user. These categories add caution signals, which block trash and weak broad changes. They do not automatically block evidence-backed label/archive proposals:
 
 - finance
 - tax
@@ -193,7 +201,7 @@ async function run() {
     case "report":
       return output(await generateReport(flags), flags);
     case "apply":
-      return output(await applyPlan(flags), flags);
+      return applyCommand(args, flags);
     case "cleanup":
       return cleanupCommand(args, flags);
     default:
@@ -239,8 +247,8 @@ Canonical usage:
 
 Commands:
   health --json
-  import connector --file data/import-batches/batch-001.json --json
-  import connector --dir data/import-batches --json
+  import connector --file data/runs/<run-id>/import-batches/batch-001.json --json
+  import connector --dir data/runs/<run-id>/import-batches --json
   stats --json
   inspect senders --limit 100 --json
   inspect labels --json
@@ -248,14 +256,20 @@ Commands:
   thread get <thread_id> --json
   wiki init
   wiki refresh
-  guidance add --scope global "..."
+  guidance add --scope global "..."            # private by default
+  guidance add --public --scope global "..."   # generic public-safe only
   labels audit --json
   labels propose --json
-  plan init --out data/plan.json
-  plan validate data/plan.json --json
-  plan summary data/plan.json --json
-  report --plan data/plan.json --out data/reports/report.html
-  apply --plan data/plan.json --only-approved --max-trash 50 --max-archive 500
+  plan init --out data/runs/<run-id>/plan.json
+  plan validate data/runs/<run-id>/plan.json --json
+  plan summary data/runs/<run-id>/plan.json --json
+  plan approve data/runs/<run-id>/plan.json --rule RULE_ID --limit 5 --out data/runs/<run-id>/approved-smoke-plan.json --json
+  report --plan data/runs/<run-id>/plan.json --out data/runs/<run-id>/reports/report.html
+  apply --plan data/runs/<run-id>/approved-smoke-plan.json --only-approved --max-archive 5 --out data/runs/<run-id>/apply-request-smoke.json --json
+  apply execute --request data/runs/<run-id>/apply-request-smoke.json --dry-run --max-actions 5 --json
+  apply execute --request data/runs/<run-id>/apply-request-smoke.json --confirm-apply --max-actions 5 --verify --json
+  apply execute --request data/runs/<run-id>/apply-request-full.json --confirm-apply --max-actions all --resume --json
+  apply receipt --request data/runs/<run-id>/apply-request.json --status applied --json
   cleanup init --json
   cleanup status --json
   cleanup sync --json
@@ -286,6 +300,89 @@ function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
+function sanitizeRunId(value) {
+  return String(value || "")
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 120);
+}
+
+function timestampRunId(prefix = "mailbox-cleanup") {
+  return `${prefix}-${new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")}`;
+}
+
+function resolveActiveRunId() {
+  const explicit = sanitizeRunId(process.env.GMAIL_ZERO_RUN_ID);
+  if (explicit) return explicit;
+  if (fs.existsSync(RUNS_DIR)) {
+    const runs = fs.readdirSync(RUNS_DIR, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => {
+        const runId = sanitizeRunId(entry.name);
+        const runJson = path.join(RUNS_DIR, runId, "run.json");
+        const runDir = path.join(RUNS_DIR, runId);
+        const metadata = readJson(runJson, {});
+        const dirStat = fs.statSync(runDir);
+        const createdAtMs = Date.parse(metadata.createdAt || "");
+        const sortMs = Number.isFinite(createdAtMs)
+          ? createdAtMs
+          : (dirStat.birthtimeMs || dirStat.ctimeMs || 0);
+        return { runId, sortMs };
+      })
+      .filter((entry) => entry.runId)
+      .sort((a, b) => b.sortMs - a.sortMs || b.runId.localeCompare(a.runId));
+    if (runs[0]?.runId) return runs[0].runId;
+  }
+  return timestampRunId();
+}
+
+function activeRunMetadata(overrides = {}) {
+  const existing = readJson(path.join(RUN_DIR, "run.json"), {});
+  return {
+    version: "0.1",
+    runId: ACTIVE_RUN_ID,
+    runDir: path.relative(ROOT, RUN_DIR),
+    createdAt: existing.createdAt || nowIso(),
+    updatedAt: nowIso(),
+    ...existing,
+    ...overrides,
+    artifacts: {
+      mailbox: path.relative(ROOT, DB_PATH),
+      continuity: path.relative(ROOT, CONTINUITY_PATH),
+      cleanupState: path.relative(ROOT, CLEANUP_STATE_PATH),
+      importBatches: path.relative(ROOT, path.join(RUN_DIR, "import-batches")),
+      analysis: path.relative(ROOT, path.join(RUN_DIR, "analysis.json")),
+      clusters: path.relative(ROOT, CLUSTERS_PATH),
+      worklist: path.relative(ROOT, path.join(RUN_DIR, "worklist.json")),
+      reviewedRules: path.relative(ROOT, REVIEWED_RULES_PATH),
+      coverage: path.relative(ROOT, COVERAGE_PATH),
+      plan: path.relative(ROOT, PLAN_PATH),
+      applyRequest: path.relative(ROOT, APPLY_REQUEST_PATH),
+      applyState: path.relative(ROOT, path.join(RUN_DIR, "apply-state.json")),
+      applyLog: path.relative(ROOT, APPLY_LOG_PATH),
+      report: path.relative(ROOT, REPORT_PATH),
+      tmp: path.relative(ROOT, path.join(RUN_DIR, "tmp")),
+      ...(existing.artifacts || {}),
+      ...(overrides.artifacts || {})
+    }
+  };
+}
+
+function ensureActiveRun(overrides = {}) {
+  ensureActiveRunDirs();
+  const metadata = activeRunMetadata(overrides);
+  writeJson(path.join(RUN_DIR, "run.json"), metadata);
+  return metadata;
+}
+
+function ensureActiveRunDirs() {
+  ensureDir(RUN_DIR);
+  ensureDir(path.join(RUN_DIR, "import-batches"));
+  ensureDir(path.join(RUN_DIR, "reports"));
+  ensureDir(path.join(RUN_DIR, "tmp"));
+}
+
 function normalizePath(input, fallback) {
   const value = input || fallback;
   if (!value) return undefined;
@@ -313,6 +410,73 @@ function readJson(file, fallback = undefined) {
 function writeJson(file, data) {
   ensureDir(path.dirname(file));
   fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+}
+
+function continuityTemplate({ runId, scope = "", query = "", phase = "initialized", started = nowIso() }) {
+  return `# Mailbox Cleanup Continuity
+
+## Run
+- Run ID: ${runId}
+- Scope: ${scope || ""}
+- Gmail query: ${query || ""}
+- Read-state preference:
+- Started: ${started}
+- Current phase: ${phase}
+
+## Completed
+- Sync:
+- Label study:
+- Clustering:
+- Reviewer waves:
+- Coverage:
+- Preview:
+- Approval:
+- Apply:
+
+## Current Metrics
+- Imported threads:
+- Inbox threads:
+- Proposed actions:
+- Covered no-op:
+- Unclassified:
+- Review:
+- Archived unlabeled after plan:
+- Trash:
+- Approved:
+
+## User Decisions
+- ...
+
+## Reviewer Waves
+- Wave:
+- Portfolio:
+- Result:
+- Blockers:
+
+## Quality Blockers
+- ...
+
+## Active Artifacts
+- DB:
+- Clusters:
+- Reviewed rules:
+- Coverage:
+- Plan:
+- Preview:
+- Apply request:
+- Apply state/log:
+
+## Next Step
+- Exact command:
+- What to inspect after:
+`;
+}
+
+function writeContinuityIfMissing(file, options) {
+  if (fs.existsSync(file)) return false;
+  ensureDir(path.dirname(file));
+  fs.writeFileSync(file, continuityTemplate(options));
+  return true;
 }
 
 function sleep(ms) {
@@ -345,7 +509,8 @@ async function importSqlite() {
 }
 
 async function openDb() {
-  ensureDir(DATA_DIR);
+  ensureActiveRunDirs();
+  ensureDir(path.dirname(DB_PATH));
   const Database = await importSqlite();
   const db = new Database(DB_PATH);
   db.pragma("journal_mode = WAL");
@@ -843,7 +1008,7 @@ async function wikiCommand(args) {
 }
 
 async function guidanceCommand(args, flags) {
-  if (args[0] !== "add") throw new Error("Usage: guidance add --scope <scope> [--target <target>] \"...\"");
+  if (args[0] !== "add") throw new Error("Usage: guidance add [--public] --scope <scope> [--target <target>] \"...\"");
   const guidance = args.slice(1).join(" ").trim();
   if (!flags.scope) throw new Error("Missing --scope");
   if (!guidance) throw new Error("Missing guidance text");
@@ -854,9 +1019,24 @@ async function guidanceCommand(args, flags) {
     .run(id("guidance"), flags.scope, flags.target || null, guidance, createdAt);
 
   await wikiCommand(["init"]);
-  const decisionRules = path.join(ROOT, "wiki", "decision-rules.md");
+  const publicGuidance = Boolean(flags.public);
+  const guidanceDir = publicGuidance ? path.join(ROOT, "wiki") : path.join(ROOT, "private", "wiki");
+  ensureDir(guidanceDir);
+  const decisionRules = path.join(guidanceDir, "decision-rules.md");
+  if (!fs.existsSync(decisionRules)) {
+    fs.writeFileSync(decisionRules, publicGuidance
+      ? "# Decision Rules\n\nPublic-safe generic guidance only. Do not record private mailbox facts here.\n"
+      : "# Private Decision Rules\n\nIgnored mailbox-specific guidance for local cleanup runs.\n");
+  }
   fs.appendFileSync(decisionRules, `\n## User Guidance ${createdAt}\n\n- Scope: ${flags.scope}\n- Target: ${flags.target || "n/a"}\n- Guidance: ${guidance}\n`);
-  return { ok: true, scope: flags.scope, target: flags.target || null, guidance };
+  return {
+    ok: true,
+    scope: flags.scope,
+    target: flags.target || null,
+    guidance,
+    privacy: publicGuidance ? "public" : "private",
+    path: path.relative(ROOT, decisionRules)
+  };
 }
 
 async function labelsCommand(args, flags) {
@@ -885,32 +1065,51 @@ async function cleanupCommand(args, flags) {
 
 async function cleanupInit(flags) {
   await wikiCommand(["init"]);
-  ensureDir(path.join(DATA_DIR, "import-batches"));
-  ensureDir(path.join(DATA_DIR, "reports"));
+  const query = flags.query || DEFAULT_CLEANUP_QUERY;
+  const scope = flags.scope || null;
+  const run = ensureActiveRun({
+    scope,
+    query,
+    phase: "initialized"
+  });
+  const continuityCreated = writeContinuityIfMissing(CONTINUITY_PATH, {
+    runId: ACTIVE_RUN_ID,
+    scope,
+    query,
+    phase: "initialized",
+    started: run.createdAt
+  });
   const state = {
     version: "0.1",
     mode: "codex-gmail-connector",
-    query: flags.query || DEFAULT_CLEANUP_QUERY,
+    runId: ACTIVE_RUN_ID,
+    runDir: path.relative(ROOT, RUN_DIR),
+    query,
     batchSize: Number(flags.batchSize || 100),
     batchReadSize: Number(flags.batchReadSize || 25),
     status: "initialized",
     createdAt: nowIso(),
     updatedAt: nowIso(),
-    importBatchesDir: "data/import-batches",
-    planPath: "data/plan.json",
-    reportPath: "data/reports/report.html",
-    applyRequestPath: "data/apply-request.json"
+    importBatchesDir: path.relative(ROOT, path.join(RUN_DIR, "import-batches")),
+    planPath: path.relative(ROOT, PLAN_PATH),
+    reportPath: path.relative(ROOT, REPORT_PATH),
+    applyRequestPath: path.relative(ROOT, APPLY_REQUEST_PATH)
   };
   writeJson(CLEANUP_STATE_PATH, state);
   if (!fs.existsSync(PLAN_PATH)) await planInit({ out: PLAN_PATH });
   return {
     ok: true,
+    run,
+    continuity: {
+      path: path.relative(ROOT, CONTINUITY_PATH),
+      created: continuityCreated
+    },
     state,
     next: [
       "Run ./scripts/gz cleanup sync --json.",
       "For low-level debugging, run ./scripts/gz cleanup export --max-pages 1 --import-after --json.",
       "This uses Codex app-server to call Gmail connector read tools and write local batch files.",
-      "Run ./scripts/gz import connector --dir data/import-batches --json only for batches that were exported without --import-after."
+      `Run ./scripts/gz import connector --dir ${path.relative(ROOT, path.join(RUN_DIR, "import-batches"))} --json only for batches that were exported without --import-after.`
     ]
   };
 }
@@ -921,20 +1120,27 @@ async function cleanupStatus() {
   const plan = fs.existsSync(PLAN_PATH) ? readJson(PLAN_PATH) : null;
   const reportExists = fs.existsSync(REPORT_PATH);
   const clustersExists = fs.existsSync(CLUSTERS_PATH);
-  const coverage = fs.existsSync(COVERAGE_PATH) ? summarizeCoverage(readJson(COVERAGE_PATH)) : null;
+  const coverageFile = readJson(COVERAGE_PATH, null);
+  const coverage = coverageFile ? summarizeCoverage(coverageFile) : null;
+  const coverageGateFailures = coverageFile ? finalCoverageGateFailures(coverageFile) : [];
   const applyRequestExists = fs.existsSync(APPLY_REQUEST_PATH);
+  const continuityExists = fs.existsSync(CONTINUITY_PATH);
   const pullRequest = fs.existsSync(PULL_REQUEST_PATH) ? readJson(PULL_REQUEST_PATH) : null;
-  const batchDir = path.join(DATA_DIR, "import-batches");
+  const batchDir = path.join(RUN_DIR, "import-batches");
   const batchCount = fs.existsSync(batchDir) ? listJsonFiles(batchDir).length : 0;
   return {
     ok: true,
+    run: activeRunMetadata(),
     initialized: Boolean(state),
     state,
     batches: batchCount,
     sqlite: dbStats,
+    continuity: continuityExists ? path.relative(ROOT, CONTINUITY_PATH) : null,
     clusters: clustersExists ? path.relative(ROOT, CLUSTERS_PATH) : null,
     coverage: coverage ? {
       path: path.relative(ROOT, COVERAGE_PATH),
+      ok: coverageGateFailures.length === 0,
+      gateFailures: coverageGateFailures,
       ...coverage
     } : null,
     pullRequest: pullRequest ? {
@@ -947,15 +1153,17 @@ async function cleanupStatus() {
     plan: plan ? summarizePlan(plan) : null,
     reportExists,
     applyRequestExists,
-    next: cleanupNextStep({ state, dbStats, plan, reportExists })
+    next: cleanupNextStep({ state, dbStats, plan, reportExists, coverage, coverageGateFailures })
   };
 }
 
-function cleanupNextStep({ state, dbStats, plan, reportExists }) {
+function cleanupNextStep({ state, dbStats, plan, reportExists, coverage, coverageGateFailures = [] }) {
   if (!state) return "Run ./scripts/gz cleanup init.";
   if (!dbStats.messages) return "Run ./scripts/gz cleanup sync --json.";
   if (state.nextPageToken) return "Run ./scripts/gz cleanup sync --json to continue the read-only Gmail import.";
   if (!plan) return "Run ./scripts/gz cleanup analyze --json to create a local analysis packet.";
+  if (!coverage) return "Run ./scripts/gz cleanup coverage --json after reviewed rules are consolidated.";
+  if (coverageGateFailures.length) return `Finish coverage/tail processing before preview/apply: ${coverageGateFailures.join(" ")}`;
   if (!reportExists) return "Run ./scripts/gz cleanup preview.";
   return "Review the report, add feedback with guidance commands, regenerate preview, then ask Codex to execute only when satisfied.";
 }
@@ -1057,7 +1265,7 @@ async function recoverMissingBatchErrors(flags) {
 }
 
 async function collectUnrecoveredBatchErrorIds() {
-  const batchDir = path.join(DATA_DIR, "import-batches");
+  const batchDir = path.join(RUN_DIR, "import-batches");
   if (!fs.existsSync(batchDir) || !fs.existsSync(DB_PATH)) return [];
   const errorIds = [];
   for (const file of listJsonFiles(batchDir)) {
@@ -1079,6 +1287,7 @@ async function collectUnrecoveredBatchErrorIds() {
 }
 
 async function cleanupExport(flags) {
+  ensureActiveRun({ phase: "exporting" });
   const state = readJson(CLEANUP_STATE_PATH, {});
   const query = flags.query || state.query || DEFAULT_CLEANUP_QUERY;
   const pageSize = clampInt(flags.pageSize || flags.batchSize || state.batchSize || 100, 1, 500);
@@ -1087,7 +1296,7 @@ async function cleanupExport(flags) {
   const maxMessages = flags.maxMessages ? clampInt(flags.maxMessages, 1, 1000000) : Infinity;
   const canResumeStateToken = state.query === query && !flags.restart;
   const startToken = flags.pageToken || (canResumeStateToken ? state.nextPageToken : null) || null;
-  const outDir = normalizePath(flags.outDir, path.join(DATA_DIR, "import-batches"));
+  const outDir = normalizePath(flags.outDir, path.join(RUN_DIR, "import-batches"));
   ensureDir(outDir);
 
   const client = await createCodexAppServerClient();
@@ -1186,9 +1395,9 @@ async function cleanupExport(flags) {
     status: "exported",
     updatedAt: nowIso(),
     importBatchesDir: path.relative(ROOT, outDir),
-    planPath: state.planPath || "data/plan.json",
-    reportPath: state.reportPath || "data/reports/report.html",
-    applyRequestPath: state.applyRequestPath || "data/apply-request.json",
+    planPath: state.planPath || path.relative(ROOT, PLAN_PATH),
+    reportPath: state.reportPath || path.relative(ROOT, REPORT_PATH),
+    applyRequestPath: state.applyRequestPath || path.relative(ROOT, APPLY_REQUEST_PATH),
     nextPageToken
   });
 
@@ -1438,9 +1647,9 @@ async function cleanupAnalyze(flags) {
     decisionPacket,
     plan: summarizePlan(plan),
     planPath: path.relative(ROOT, PLAN_PATH),
-    recommendation: "Codex should use this evidence packet plus the label wiki to propose or revise data/plan.json. The CLI does not make semantic cleanup decisions."
+    recommendation: "Codex should use this evidence packet plus the label wiki to propose or revise the active run plan. The CLI does not make semantic cleanup decisions."
   };
-  const analysisPath = path.join(DATA_DIR, "analysis.json");
+  const analysisPath = path.join(RUN_DIR, "analysis.json");
   writeJson(analysisPath, analysis);
   if (flags.verbose) return { ...analysis, analysisPath: path.relative(ROOT, analysisPath) };
   return {
@@ -1612,13 +1821,18 @@ async function cleanupCluster(flags) {
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .slice(0, 12)
       .map(([intent, threads]) => ({ intent, threads })),
-    next: "Codex should review data/clusters.json with the wiki, convert high-confidence cluster rules into proposed/review actions, validate, then regenerate the preview."
+    next: "Codex should review the active run clusters with the wiki, convert high-confidence cluster rules into proposed/review actions, validate, then regenerate the preview."
   };
 }
 
 async function cleanupCoverage(flags) {
   const dbStats = await stats();
   if (!dbStats.messages) throw new Error("No local Gmail data exists. Run ./scripts/gz cleanup sync --json first.");
+  const reviewedRuleCount = loadReviewedRules().length;
+  const allowFallback = Boolean(flags.allowFallback || flags.bootstrap || flags.demo);
+  if (!reviewedRuleCount && !allowFallback) {
+    throw new Error("Refusing to generate mailbox cleanup coverage without reviewed rules. Create data/runs/<run-id>/reviewed-rules.json from the reviewer workflow first, or rerun with --allow-fallback --allow-incomplete for demo/bootstrap diagnostics only.");
+  }
 
   const db = await openDb();
   const generatedAt = nowIso();
@@ -1640,6 +1854,9 @@ async function cleanupCoverage(flags) {
       source: decision.source,
       actionSummary: decision.actionSummary,
       labels: decision.labels || [],
+      addLabels: decision.addLabels || [],
+      removeLabels: decision.removeLabels || [],
+      archive: Boolean(decision.archive),
       confidence: decision.confidence,
       risk: decision.risk,
       reason: decision.reason,
@@ -1677,35 +1894,62 @@ async function cleanupCoverage(flags) {
     actions
   };
 
-  const coverageFile = {
+	  const coverageFile = {
     ok: true,
     version: "0.1",
     generatedAt,
     query: state.query || DEFAULT_CLEANUP_QUERY,
     snapshotId: latestRun,
-    source: "codex-reviewer-backed-rules",
+    source: reviewedRuleCount ? "codex-reviewer-backed-rules" : "fallback-bootstrap",
+    reviewedRules: reviewedRuleCount,
+    fallbackAllowed: allowFallback && !reviewedRuleCount,
     contract: {
       planContainsNoNoops: true,
       trashAllowed: false,
       gmailMutated: false,
-      completeCoverageRequired: true
+      completeCoverageRequired: true,
+      reviewedRulesRequired: !allowFallback
     },
-    summary: summarizeCoverage({ threads: coverage }),
-    threads: coverage
-  };
+	    summary: summarizeCoverage({ threads: coverage }),
+	    threads: coverage
+	  };
+	  const gateFailures = finalCoverageGateFailures(coverageFile);
+	  const finalOk = gateFailures.length === 0;
+	  coverageFile.ok = finalOk;
 
-  writeJson(COVERAGE_PATH, coverageFile);
-  writeJson(PLAN_PATH, plan);
+	  writeJson(COVERAGE_PATH, coverageFile);
+	  writeJson(PLAN_PATH, plan);
+	  if (!finalOk && !flags.allowIncomplete) process.exitCode = 1;
 
-  return {
-    ok: true,
-    generatedAt,
-    coverage: path.relative(ROOT, COVERAGE_PATH),
-    plan: path.relative(ROOT, PLAN_PATH),
-    summary: coverageFile.summary,
-    planSummary: summarizePlan(plan),
-    note: "Generated local-only coverage and action-only proposed plan entries. Gmail was not touched."
-  };
+	  return {
+	    ok: finalOk,
+	    generatedAt,
+	    coverage: path.relative(ROOT, COVERAGE_PATH),
+	    plan: path.relative(ROOT, PLAN_PATH),
+	    summary: coverageFile.summary,
+	    planSummary: summarizePlan(plan),
+	    gateFailures,
+	    note: finalOk
+	      ? "Generated local-only complete coverage and action-only proposed plan entries. Gmail was not touched."
+	      : "Generated local-only coverage and plan artifacts, but final mailbox-cleanup gates did not pass. Fix the gate failures before preview/apply. Gmail was not touched."
+	  };
+	}
+
+function finalCoverageGateFailures(coverageFile) {
+  const summary = coverageFile.summary || summarizeCoverage(coverageFile);
+  const threads = Array.isArray(coverageFile.threads) ? coverageFile.threads : [];
+  const failures = [];
+  const fallbackFinalActions = threads.filter((item) =>
+    ["proposed", "review"].includes(item.classification) &&
+    (/fallback/i.test(String(item.source || "")) || /^fallback-|^generic-/i.test(String(item.ruleId || "")))
+  ).length;
+  const trash = threads.filter((item) => item.trash).length;
+  if (summary.unclassified) failures.push(`unclassified must be 0; found ${summary.unclassified}.`);
+  if (summary.review) failures.push(`review must be 0 for final mailbox cleanup; found ${summary.review}.`);
+  if (summary.archivedUnlabeledAfterPlan) failures.push(`archivedUnlabeledAfterPlan must be 0; found ${summary.archivedUnlabeledAfterPlan}.`);
+  if (fallbackFinalActions) failures.push(`fallback final actions must be 0; found ${fallbackFinalActions}.`);
+  if (trash) failures.push(`trash actions must be 0; found ${trash}.`);
+  return failures;
 }
 
 function loadCoverageRows(db) {
@@ -1762,6 +2006,22 @@ function classifyCoverageRow(row) {
   const labels = row.labels.filter((label) => !isSystemGmailLabel(label));
   const inbox = row.labels.includes("INBOX");
   const caution = row.cautionSignals.length > 0;
+  const strictReviewedRules = loadReviewedRules().length > 0;
+
+  if (strictReviewedRules) {
+    return {
+      classification: "unclassified",
+      ruleId: "needs-reviewed-rule",
+      source: "reviewed-rule-required",
+      actionSummary: "not-ready-for-preview",
+      labels,
+      confidence: 0,
+      risk: caution ? "medium" : "low",
+      reason: labels.length
+        ? "No reviewed sender/template rule matched this archived labeled thread. Existing labels are evidence, not proof of correct organization."
+        : "No reviewed sender/template rule matched this thread. Final mailbox cleanup cannot use broad fallback classification."
+    };
+  }
 
   if (row.intent === "signup_alias") {
     return finalizeCoverageDecision(row, {
@@ -1908,11 +2168,6 @@ function classifyCoverageRow(row) {
   return finalizeCoverageDecision(row, fallbackInboxDecision(row));
 }
 
-function classifyByReviewedRule(row) {
-  void row;
-  return null;
-}
-
 function rule(ruleId, label, action, confidence, risk, reason, removeLabels = []) {
   return { ruleId, label, archive: action === "archive", confidence, risk, reason, removeLabels };
 }
@@ -1985,26 +2240,139 @@ function noOp(ruleId, labels, confidence, reason) {
   };
 }
 
+let reviewedRulesCache = undefined;
+let reviewedRulesSortedCache = undefined;
+let reviewedThreadRuleMapCache = undefined;
+
+function loadReviewedRules() {
+  if (reviewedRulesCache !== undefined) return reviewedRulesCache;
+  const file = readJson(REVIEWED_RULES_PATH, null);
+  reviewedRulesCache = Array.isArray(file?.rules) ? file.rules : [];
+  return reviewedRulesCache;
+}
+
+function loadReviewedRulesSorted() {
+  if (reviewedRulesSortedCache !== undefined) return reviewedRulesSortedCache;
+  reviewedRulesSortedCache = [...loadReviewedRules()].sort((a, b) => reviewedRuleSpecificity(b) - reviewedRuleSpecificity(a));
+  return reviewedRulesSortedCache;
+}
+
+function loadReviewedThreadRuleMap() {
+  if (reviewedThreadRuleMapCache !== undefined) return reviewedThreadRuleMapCache;
+  reviewedThreadRuleMapCache = new Map();
+  for (const rule of loadReviewedRules()) {
+    const ids = [...(rule.match?.threadIds || []), ...(rule.match?.messageIds || [])];
+    for (const id of ids) {
+      const current = reviewedThreadRuleMapCache.get(id);
+      if (!current || new Date(rule.reviewedAt || 0).getTime() >= new Date(current.reviewedAt || 0).getTime()) {
+        reviewedThreadRuleMapCache.set(id, rule);
+      }
+    }
+  }
+  return reviewedThreadRuleMapCache;
+}
+
+function classifyByReviewedRule(row) {
+  const exactRule = loadReviewedThreadRuleMap().get(row.threadId) || loadReviewedThreadRuleMap().get(row.messageId);
+  if (exactRule && reviewedRuleMatches(row, exactRule.match || {})) return reviewedRuleDecision(exactRule);
+
+  const rules = loadReviewedRulesSorted();
+  for (const reviewedRule of rules) {
+    if (reviewedRule.match?.threadIds || reviewedRule.match?.messageIds) continue;
+    if (!reviewedRuleMatches(row, reviewedRule.match || {})) continue;
+    return reviewedRuleDecision(reviewedRule);
+  }
+  return null;
+}
+
+function reviewedRuleDecision(reviewedRule) {
+  const decision = {
+    ...(reviewedRule.decision || {}),
+    ruleId: reviewedRule.ruleId
+  };
+  if (reviewedRule.stopgate?.verdict !== "pass") {
+    return {
+      classification: "unclassified",
+      ruleId: reviewedRule.ruleId,
+      source: "reviewed-rule-stopgate-blocked",
+      actionSummary: "blocked-before-preview",
+      labels: decision.label ? [decision.label] : [],
+      confidence: decision.confidence || 0,
+      risk: decision.risk || "medium",
+      reason: `Reviewed rule did not pass stopgate: ${reviewedRule.stopgate?.verdict || "missing verdict"}.`
+    };
+  }
+  return decision;
+}
+
+function reviewedRuleSpecificity(rule) {
+  const match = rule.match || {};
+  let score = 0;
+  if (match.threadIds) score += 1000 + match.threadIds.length;
+  if (match.messageIds) score += 1000 + match.messageIds.length;
+  if (match.senders) score += 200 + match.senders.length;
+  if (match.senderIncludes) score += 50 + match.senderIncludes.length;
+  if (match.subjectIncludes) score += 50 + match.subjectIncludes.length;
+  if (match.anySubjectIncludes) score += 50 + match.anySubjectIncludes.length;
+  if (match.bodyIncludes) score += 25 + match.bodyIncludes.length;
+  if (match.anyTextIncludes) score += 10 + match.anyTextIncludes.length;
+  if (match.domains) score += match.domains.length;
+  return score;
+}
+
+function reviewedRuleMatches(row, match) {
+  const labels = new Set(row.labels || []);
+  const haystack = `${row.sender || ""} ${row.from || ""} ${row.domain || ""} ${row.subject || ""} ${row.body || ""}`.toLowerCase();
+  const headerHaystack = `${row.sender || ""} ${row.from || ""} ${row.domain || ""} ${row.subject || ""}`.toLowerCase();
+  const subjectHaystack = String(row.subject || "").toLowerCase();
+  if (match.intentIn && !match.intentIn.includes(row.intent)) return false;
+  if (match.intentNotIn && match.intentNotIn.includes(row.intent)) return false;
+  if (match.threadIds && !match.threadIds.includes(row.threadId)) return false;
+  if (match.messageIds && !match.messageIds.includes(row.messageId)) return false;
+  if (match.domains && !match.domains.map((domain) => domain.toLowerCase()).includes(String(row.domain || "").toLowerCase())) return false;
+  if (match.senders && !match.senders.map((sender) => sender.toLowerCase()).includes(String(row.sender || "").toLowerCase())) return false;
+  if (match.senderIncludes && !match.senderIncludes.some((value) => headerHaystack.includes(String(value).toLowerCase()))) return false;
+  if (match.subjectIncludes && !match.subjectIncludes.some((value) => subjectHaystack.includes(String(value).toLowerCase()))) return false;
+  if (match.anySubjectIncludes && !match.anySubjectIncludes.some((value) => subjectHaystack.includes(String(value).toLowerCase()))) return false;
+  if (match.noneSubjectIncludes && match.noneSubjectIncludes.some((value) => subjectHaystack.includes(String(value).toLowerCase()))) return false;
+  if (match.bodyIncludes && !match.bodyIncludes.some((value) => String(row.body || "").toLowerCase().includes(String(value).toLowerCase()))) return false;
+  if (match.labelIncludes && !match.labelIncludes.some((label) => labels.has(label))) return false;
+  if (match.labelExcludes && match.labelExcludes.some((label) => labels.has(label))) return false;
+  if (match.anyTextIncludes && !match.anyTextIncludes.some((value) => haystack.includes(String(value).toLowerCase()))) return false;
+  if (match.noneHeaderIncludes && match.noneHeaderIncludes.some((value) => headerHaystack.includes(String(value).toLowerCase()))) return false;
+  if (match.noneTextIncludes && match.noneTextIncludes.some((value) => haystack.includes(String(value).toLowerCase()))) return false;
+  return true;
+}
+
 function finalizeCoverageDecision(row, decision) {
   if (decision.classification) return decision;
   const decisionLabel = decision.label;
   const addLabels = decisionLabel && !row.labels.includes(decisionLabel) ? [decisionLabel] : [];
   const removeLabels = (decision.removeLabels || []).filter((label) => row.labels.includes(label));
-  const archive = Boolean(decision.archive && row.labels.includes("INBOX"));
-  const hasMutation = archive || addLabels.length || removeLabels.length;
-  const status = decision.status || (hasMutation ? "proposed" : "covered-no-op");
+  const archive = Boolean(row.labels.includes("INBOX") && decision.status !== "review" && decision.archive === true);
+  const markRead = Boolean(row.labels.includes("UNREAD") && decision.status !== "review" && decision.markRead === true);
+  const hasMutation = archive || markRead || addLabels.length || removeLabels.length;
+  const lowConfidenceMutation = hasMutation && typeof decision.confidence === "number" && decision.confidence < 0.8;
+  const status = lowConfidenceMutation ? "review" : decision.status || (hasMutation ? "proposed" : "covered-no-op");
   const classification = status === "review" ? "review" : status === "proposed" ? "proposed" : "covered-no-op";
+  const safeAddLabels = lowConfidenceMutation ? [] : addLabels;
+  const safeRemoveLabels = lowConfidenceMutation ? [] : removeLabels;
+  const safeArchive = lowConfidenceMutation ? false : archive;
+  const safeMarkRead = lowConfidenceMutation ? false : markRead;
   return {
     classification,
     ruleId: decision.ruleId,
     source: "reviewer-backed-rule",
     actionSummary: classification === "covered-no-op"
       ? "preserve-current-state"
-      : [addLabels.length ? `add ${addLabels.join(", ")}` : null, removeLabels.length ? `remove ${removeLabels.join(", ")}` : null, archive ? "archive" : null].filter(Boolean).join("; ") || "review",
-    labels: decisionLabel ? [decisionLabel] : [],
-    addLabels,
-    removeLabels,
-    archive,
+      : lowConfidenceMutation
+        ? "review-low-confidence"
+        : [safeAddLabels.length ? `add ${safeAddLabels.join(", ")}` : null, safeRemoveLabels.length ? `remove ${safeRemoveLabels.join(", ")}` : null, safeArchive ? "archive" : null, safeMarkRead ? "mark read" : null].filter(Boolean).join("; ") || "review",
+    labels: lowConfidenceMutation ? [] : decisionLabel ? [decisionLabel] : [],
+    addLabels: safeAddLabels,
+    removeLabels: safeRemoveLabels,
+    archive: safeArchive,
+    markRead: safeMarkRead,
     confidence: decision.confidence,
     risk: decision.risk,
     reason: decision.reason
@@ -2020,7 +2388,7 @@ function decisionToPlanAction(row, decision) {
     removeLabels: decision.removeLabels || [],
     archive: Boolean(decision.archive),
     trash: false,
-    markRead: false,
+    markRead: Boolean(decision.markRead),
     confidence: decision.confidence,
     risk: decision.risk,
     reason: decision.reason,
@@ -2043,6 +2411,8 @@ function summarizeCoverage(coverageFile) {
   const threads = Array.isArray(coverageFile?.threads) ? coverageFile.threads : [];
   const byClassification = {};
   for (const item of threads) byClassification[item.classification] = (byClassification[item.classification] || 0) + 1;
+  const archivedUnlabeledCurrent = threads.filter((item) => item.currentState?.archived && existingCoverageLabels(item).size === 0).length;
+  const archivedUnlabeledAfterPlan = threads.filter((item) => isArchivedAfterCoverage(item) && labelsAfterCoverage(item).size === 0).length;
   return {
     totalThreads: threads.length,
     proposed: byClassification.proposed || 0,
@@ -2050,8 +2420,27 @@ function summarizeCoverage(coverageFile) {
     coveredNoOp: byClassification["covered-no-op"] || 0,
     unclassified: byClassification.unclassified || 0,
     inboxProposedArchive: threads.filter((item) => item.currentState?.inbox && item.classification === "proposed" && /archive/.test(item.actionSummary || "")).length,
-    inboxLeftInReview: threads.filter((item) => item.currentState?.inbox && item.classification === "review" && !/archive/.test(item.actionSummary || "")).length
+    inboxLeftInReview: threads.filter((item) => item.currentState?.inbox && item.classification === "review" && !/archive/.test(item.actionSummary || "")).length,
+    archivedUnlabeledCurrent,
+    archivedUnlabeledAfterPlan
   };
+}
+
+function existingCoverageLabels(item) {
+  return new Set((item.evidence?.existingLabels || []).filter(Boolean));
+}
+
+function labelsAfterCoverage(item) {
+  const labels = existingCoverageLabels(item);
+  for (const label of item.removeLabels || []) labels.delete(label);
+  for (const label of item.addLabels || item.labels || []) {
+    if (label && !isSystemGmailLabel(label)) labels.add(label);
+  }
+  return labels;
+}
+
+function isArchivedAfterCoverage(item) {
+  return Boolean(item.currentState?.archived || item.archive || /archive/.test(item.actionSummary || ""));
 }
 
 function isSystemGmailLabel(label) {
@@ -2520,7 +2909,7 @@ function excerpt(value, length) {
 
 async function cleanupSeedDemo(flags) {
   await cleanupInit({ query: "demo:inbox" });
-  const out = normalizePath(flags.out, path.join(DATA_DIR, "import-batches", "demo-seed.json"));
+  const out = normalizePath(flags.out, path.join(RUN_DIR, "import-batches", "demo-seed.json"));
   const count = Math.max(1, Math.min(50000, Number(flags.count || 53)));
   const batch = createDemoConnectorBatch({ count });
   writeJson(out, batch);
@@ -2964,7 +3353,7 @@ async function cleanupPreview(flags) {
     return {
       ok: false,
       validation,
-      note: "Fix data/plan.json before preview. Report generation is blocked by validation errors."
+      note: "Fix the active run plan before preview. Report generation is blocked by validation errors."
     };
   }
   const result = await generateReport({ plan: PLAN_PATH, out: REPORT_PATH });
@@ -2972,14 +3361,15 @@ async function cleanupPreview(flags) {
   return {
     ok: true,
     report: result.report,
+    fileUrl: pathToFileURL(REPORT_PATH).href,
     opened: Boolean(flags.open),
     validation: result.validation,
-    note: "Refresh the browser after Codex updates the plan or wiki and reruns cleanup preview."
+    note: "Open or refresh the returned fileUrl in the Codex in-app browser after the plan or wiki changes."
   };
 }
 
 async function cleanupHandoff(flags) {
-  if (!fs.existsSync(PLAN_PATH)) throw new Error("Missing data/plan.json.");
+  if (!fs.existsSync(PLAN_PATH)) throw new Error(`Missing ${path.relative(ROOT, PLAN_PATH)}.`);
   const result = await applyPlan({
     plan: PLAN_PATH,
     onlyApproved: true,
@@ -3002,7 +3392,7 @@ async function cleanupExportRequest(flags) {
     query: flags.query || state.query || DEFAULT_CLEANUP_QUERY,
     searchPageSize: Number(flags.batchSize || state.batchSize || 100),
     readBatchSize: Number(flags.batchReadSize || state.batchReadSize || 25),
-    destinationDir: "data/import-batches",
+    destinationDir: path.relative(ROOT, path.join(RUN_DIR, "import-batches")),
     mutatesGmail: false,
     connectorTools: {
       listLabels: "mcp__codex_apps__gmail._list_labels",
@@ -3013,7 +3403,7 @@ async function cleanupExportRequest(flags) {
       "Call _list_labels once and include the labels array in the first batch.",
       "Call _search_email_ids with query and max_results searchPageSize.",
       "Call _batch_read_email sequentially on chunks of message IDs no larger than readBatchSize.",
-      "Write each batch as data/import-batches/batch-NNNN.json.",
+      `Write each batch as ${path.relative(ROOT, path.join(RUN_DIR, "import-batches"))}/batch-NNNN.json.`,
       "Repeat with next_page_token until no token remains or the user stops the import."
     ],
     batchEnvelope: {
@@ -3034,17 +3424,28 @@ async function cleanupExportRequest(flags) {
 
 async function cleanupReset(flags) {
   if (!flags.confirm) throw new Error("Refusing to reset without --confirm.");
+  const newRunId = sanitizeRunId(flags.runId) || timestampRunId();
+  const newRunDir = path.join(RUNS_DIR, newRunId);
   const targets = [
-    DB_PATH,
-    `${DB_PATH}-wal`,
-    `${DB_PATH}-shm`,
-    PLAN_PATH,
-    REPORT_PATH,
-    CLEANUP_STATE_PATH,
-    PULL_REQUEST_PATH,
-    APPLY_REQUEST_PATH,
-    CLUSTERS_PATH,
-    COVERAGE_PATH,
+    path.join(DATA_DIR, "mailbox.sqlite"),
+    path.join(DATA_DIR, "mailbox.sqlite-wal"),
+    path.join(DATA_DIR, "mailbox.sqlite-shm"),
+    path.join(DATA_DIR, "plan.json"),
+    path.join(DATA_DIR, "reports", "report.html"),
+    path.join(DATA_DIR, "cleanup-state.json"),
+    path.join(DATA_DIR, "connector-pull-request.json"),
+    path.join(DATA_DIR, "apply-request.json"),
+    path.join(DATA_DIR, "apply-request-smoke.json"),
+    path.join(DATA_DIR, "apply-request-full.json"),
+    path.join(DATA_DIR, "approved-plan.json"),
+    path.join(DATA_DIR, "approved-smoke-plan.json"),
+    path.join(DATA_DIR, "approved-full-plan.json"),
+    path.join(DATA_DIR, "apply-state.json"),
+    path.join(DATA_DIR, "apply-log.jsonl"),
+    path.join(DATA_DIR, "clusters.json"),
+    path.join(DATA_DIR, "coverage.json"),
+    path.join(DATA_DIR, "reviewed-rules.json"),
+    path.join(DATA_DIR, "final-inbox-zero-worklist.json"),
     path.join(DATA_DIR, "analysis.json"),
     path.join(DATA_DIR, "connector-export-request.json")
   ];
@@ -3053,11 +3454,49 @@ async function cleanupReset(flags) {
   }
   const batchDir = path.join(DATA_DIR, "import-batches");
   if (fs.existsSync(batchDir)) fs.rmSync(batchDir, { recursive: true, force: true });
+  ensureDir(newRunDir);
+  ensureDir(path.join(newRunDir, "import-batches"));
+  ensureDir(path.join(newRunDir, "reports"));
+  ensureDir(path.join(newRunDir, "tmp"));
+  writeJson(path.join(newRunDir, "run.json"), {
+    version: "0.1",
+    runId: newRunId,
+    runDir: path.relative(ROOT, newRunDir),
+    phase: "reset",
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+    artifacts: {
+      mailbox: path.relative(ROOT, path.join(newRunDir, "mailbox.sqlite")),
+      continuity: path.relative(ROOT, path.join(newRunDir, "CONTINUITY.md")),
+      cleanupState: path.relative(ROOT, path.join(newRunDir, "cleanup-state.json")),
+      importBatches: path.relative(ROOT, path.join(newRunDir, "import-batches")),
+      analysis: path.relative(ROOT, path.join(newRunDir, "analysis.json")),
+      clusters: path.relative(ROOT, path.join(newRunDir, "clusters.json")),
+      worklist: path.relative(ROOT, path.join(newRunDir, "worklist.json")),
+      reviewedRules: path.relative(ROOT, path.join(newRunDir, "reviewed-rules.json")),
+      coverage: path.relative(ROOT, path.join(newRunDir, "coverage.json")),
+      plan: path.relative(ROOT, path.join(newRunDir, "plan.json")),
+      applyRequest: path.relative(ROOT, path.join(newRunDir, "apply-request.json")),
+      applyState: path.relative(ROOT, path.join(newRunDir, "apply-state.json")),
+      applyLog: path.relative(ROOT, path.join(newRunDir, "apply-log.jsonl")),
+      report: path.relative(ROOT, path.join(newRunDir, "reports", "report.html")),
+      tmp: path.relative(ROOT, path.join(newRunDir, "tmp"))
+    }
+  });
+  writeContinuityIfMissing(path.join(newRunDir, "CONTINUITY.md"), {
+    runId: newRunId,
+    scope: flags.scope || "",
+    query: flags.query || DEFAULT_CLEANUP_QUERY,
+    phase: "reset",
+    started: nowIso()
+  });
   ensureDir(path.join(DATA_DIR, "reports"));
   return {
     ok: true,
     reset: true,
-    note: "Removed generated cleanup data only. Gmail was not touched."
+    activeRun: newRunId,
+    runDir: path.relative(ROOT, newRunDir),
+    note: "Created a fresh run directory and removed obsolete top-level generated cleanup files only. Prior run directories and Gmail were not touched."
   };
 }
 
@@ -3165,7 +3604,8 @@ async function planCommand(args, flags) {
   if (action === "init") return output(await planInit(flags), flags);
   if (action === "validate") return output(await planValidateCommand(args[1], flags), flags);
   if (action === "summary") return output(await planSummary(args[1], flags), flags);
-  throw new Error("Usage: plan init|validate|summary");
+  if (action === "approve") return output(await planApprove(args[1], flags), flags);
+  throw new Error("Usage: plan init|validate|summary|approve");
 }
 
 async function planInit(flags) {
@@ -3202,6 +3642,98 @@ async function planSummary(file) {
   const plan = readJson(planPath);
   const summary = summarizePlan(plan);
   return { ok: true, plan: path.relative(ROOT, planPath), ...summary };
+}
+
+async function planApprove(file, flags) {
+  const planPath = normalizePath(file, PLAN_PATH);
+  const plan = readJson(planPath);
+  const limit = Number(flags.limit || 5);
+  if (!Number.isInteger(limit) || limit < 1) throw new Error("--limit must be a positive integer.");
+  if (!flags.all && !flags.rule && !flags.label && !flags.thread && !flags.threads) {
+    throw new Error("Refusing to approve without a selector. Use --rule, --label, --thread, --threads, or --all.");
+  }
+
+  const minConfidence = Number(flags.minConfidence || 0.9);
+  const maxRisk = String(flags.maxRisk || "low");
+  const threadIds = parseCsv(flags.threads || flags.thread);
+  const approvedAt = nowIso();
+  const approvedBy = flags.approvedBy || "codex-local-approval";
+  const selected = [];
+  const updated = {
+    ...plan,
+    actions: (plan.actions || []).map((action) => {
+      if (selected.length >= limit || !actionMatchesApprovalSelector(action, flags, threadIds)) return action;
+      if (action.status !== "proposed") return action;
+      if (action.trash) return action;
+      if (typeof action.confidence !== "number" || action.confidence < minConfidence) return action;
+      if (!riskWithin(action.risk, maxRisk)) return action;
+      const approved = {
+        ...action,
+        status: "approved",
+        approvedAt,
+        approvedBy,
+        approvalReason: flags.reason || `Approved by selector for ${flags.rule || flags.label || threadIds.join(",") || "all"}.`
+      };
+      selected.push(approved);
+      return approved;
+    })
+  };
+
+  updated.approvalBatches = [
+    ...(plan.approvalBatches || []),
+    {
+      approvedAt,
+      approvedBy,
+      sourcePlan: path.relative(ROOT, planPath),
+      selector: {
+        rule: flags.rule || null,
+        label: flags.label || null,
+        threadIds,
+        all: Boolean(flags.all),
+        limit,
+        minConfidence,
+        maxRisk
+      },
+      approvedActions: selected.length,
+      note: flags.reason || "Local approval batch. Gmail was not mutated."
+    }
+  ];
+
+  const out = flags.inPlace ? planPath : normalizePath(flags.out, path.join(RUN_DIR, "approved-plan.json"));
+  writeJson(out, updated);
+  const validation = await validatePlan(updated, {
+    maxTrash: Number(flags.maxTrash || 50),
+    maxArchive: Number(flags.maxArchive || 500),
+    requireApprovedOnly: true
+  });
+  if (!validation.ok) process.exitCode = 1;
+  return {
+    ok: validation.ok,
+    plan: path.relative(ROOT, out),
+    approved: selected.length,
+    selectorMatched: selected.slice(0, flags.verbose ? selected.length : 25).map((action) => ({ threadId: action.threadId, ruleId: action.ruleId, addLabels: action.addLabels, removeLabels: action.removeLabels, archive: action.archive })),
+    selectorMatchedTruncated: !flags.verbose && selected.length > 25 ? selected.length - 25 : 0,
+    validation
+  };
+}
+
+function parseCsv(value) {
+  if (!value || value === true) return [];
+  return String(value).split(",").map((item) => item.trim()).filter(Boolean);
+}
+
+function actionMatchesApprovalSelector(action, flags, threadIds) {
+  if (threadIds.length && !threadIds.includes(action.threadId) && !threadIds.includes(action.messageId)) return false;
+  if (flags.rule && action.ruleId !== flags.rule) return false;
+  if (flags.label && ![...(action.addLabels || []), ...(action.removeLabels || [])].includes(flags.label)) return false;
+  if (flags.archiveOnly && !action.archive) return false;
+  if (flags.noRemoveLabels && (action.removeLabels || []).length) return false;
+  return Boolean(flags.all || flags.rule || flags.label || threadIds.length);
+}
+
+function riskWithin(risk, maxRisk) {
+  const rank = { low: 1, medium: 2, high: 3 };
+  return (rank[String(risk || "high")] || 99) <= (rank[maxRisk] || 1);
 }
 
 function summarizePlan(plan) {
@@ -3266,8 +3798,11 @@ async function validatePlan(plan, options = {}) {
     if (typeof action.confidence !== "number") errors.push(`${prefix} is missing numeric confidence.`);
     if (action.permanentDelete !== undefined) errors.push(`${prefix} includes forbidden permanentDelete action.`);
     const hasMutation = action.archive || action.trash || action.markRead || (action.addLabels || []).length || (action.removeLabels || []).length;
-    if (action.status === "approved" && hasMutation && typeof action.confidence === "number" && action.confidence < 0.9) {
-      errors.push(`${prefix} is approved with confidence ${action.confidence}; executable mutations require confidence >= 0.90.`);
+    if (action.status === "approved" && hasMutation && typeof action.confidence === "number" && action.confidence < 0.8) {
+      errors.push(`${prefix} is approved with confidence ${action.confidence}; executable mutations require confidence >= 0.80.`);
+    }
+    if (action.status === "proposed" && hasMutation && typeof action.confidence === "number" && action.confidence < 0.8) {
+      errors.push(`${prefix} is proposed with confidence ${action.confidence}; low-confidence mutations must be review-only.`);
     }
     for (const label of action.addLabels || []) {
       if (knownLabels.size && !knownLabels.has(label)) errors.push(`${prefix} adds unknown label: ${label}. Add it to labelsToCreate first.`);
@@ -3530,10 +4065,10 @@ function jsonScript(value) {
 }
 
 function toPreviewRow(row) {
-  const keptSystemLabels = new Set(["INBOX", "STARRED", "SNOOZED", "TRASH"]);
+  const keptSystemLabels = new Set(["INBOX", "UNREAD", "STARRED", "SNOOZED", "TRASH"]);
   const labels = (row.labels || []).filter((label) => {
     const upper = String(label).toUpperCase();
-    return keptSystemLabels.has(upper) || !upper.startsWith("CATEGORY_") && upper !== "UNREAD";
+    return keptSystemLabels.has(upper) || !upper.startsWith("CATEGORY_");
   });
   return {
     messageId: row.messageId,
@@ -3548,7 +4083,8 @@ function toPreviewRow(row) {
     addLabels: row.addLabels || [],
     removeLabels: row.removeLabels || [],
     archive: row.archive,
-    trash: row.trash
+    trash: row.trash,
+    markRead: row.markRead
   };
 }
 
@@ -3723,10 +4259,11 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
     .preview-header { min-height: 54px; display: flex; align-items: center; gap: 14px; padding: 0 18px; border-bottom: 1px solid var(--line); }
     .preview-title { display: none; }
     .preview-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-    .stats-button, .modal-close, .pager-button, .theme-toggle { border: 0; border-radius: 18px; background: var(--button-bg); color: var(--subtle-text); cursor: pointer; font: inherit; padding: 8px 12px; }
-    .stats-button:hover, .modal-close:hover, .pager-button:hover:not(:disabled), .theme-toggle:hover { background: var(--surface-hover); }
-    .stats-button:focus-visible, .modal-close:focus-visible, .pager-button:focus-visible, .theme-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+    .stats-button, .modal-close, .pager-button, .theme-toggle, .state-toggle { border: 0; border-radius: 18px; background: var(--button-bg); color: var(--subtle-text); cursor: pointer; font: inherit; padding: 8px 12px; }
+    .stats-button:hover, .modal-close:hover, .pager-button:hover:not(:disabled), .theme-toggle:hover, .state-toggle:hover { background: var(--surface-hover); }
+    .stats-button:focus-visible, .modal-close:focus-visible, .pager-button:focus-visible, .theme-toggle:focus-visible, .state-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
     .theme-toggle { min-width: 88px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+    .state-toggle { min-width: 116px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
     .theme-toggle-icon { width: 16px; text-align: center; }
     .pager-button { min-width: 34px; padding: 8px 10px; }
     .pager-button:disabled { cursor: default; opacity: .45; }
@@ -3748,9 +4285,15 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
     .mail-row:hover { box-shadow: var(--row-hover-shadow); position: relative; z-index: 1; }
     .mail-row:focus { box-shadow: inset 0 0 0 2px var(--blue); position: relative; z-index: 2; }
     .mail-row.selected { background: var(--surface-selected); box-shadow: inset 4px 0 0 var(--blue); }
-    .mail-row.approved { background: var(--surface-selected); }
     .mail-row.trash { background: var(--trash-bg); }
-    .mail-sender { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mail-row.read .mail-sender,
+    .mail-row.read .mail-subject,
+    .mail-row.read .mail-date,
+    .mail-row.read .mail-label { font-weight: 400; }
+    .mail-row.unread .mail-sender,
+    .mail-row.unread .mail-subject,
+    .mail-row.unread .mail-date { font-weight: 700; }
+    .mail-sender { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mail-content { min-width: 0; }
     .mail-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .mail-labels { display: inline-flex; align-items: center; gap: 4px; margin-right: 6px; vertical-align: 1px; }
@@ -3769,9 +4312,9 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
       line-height: 16px;
       vertical-align: middle;
     }
-    .mail-subject { font-weight: 700; }
+    .mail-subject { font-weight: 400; }
     .mail-snippet { color: var(--muted); }
-    .mail-date { text-align: right; color: var(--subtle-text); font-size: 12px; font-weight: 700; }
+    .mail-date { text-align: right; color: var(--subtle-text); font-size: 12px; font-weight: 400; }
     .side-panel { min-height: 0; overflow: hidden; padding: 0 0 0 16px; }
     .card { background: var(--surface); border-radius: 18px; padding: 18px; margin-bottom: 14px; box-shadow: var(--card-shadow); }
     .card h2 { margin: 0 0 12px; font-size: 16px; font-weight: 700; }
@@ -3851,7 +4394,7 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
       .preview-header { min-height: 48px; }
       .preview-title { display: none; }
       .preview-actions { gap: 6px; }
-      .pager-button, .stats-button, .theme-toggle { padding: 7px 10px; }
+      .pager-button, .stats-button, .theme-toggle, .state-toggle { padding: 7px 10px; }
       .side-panel { grid-column: auto; min-height: 0; overflow: hidden; padding: 8px 0 0; }
       .filter-rail { display: flex; flex-wrap: wrap; gap: 8px; max-height: 30vh; overflow: auto; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--surface); }
       .filter-chip { min-width: max-content; border-radius: 18px; padding: 8px 12px; background: var(--button-bg); color: var(--subtle-text); text-decoration: none; }
@@ -3889,6 +4432,7 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
             <button class="pager-button" id="prevPage" type="button" aria-label="Previous page">‹</button>
             <button class="pager-button" id="nextPage" type="button" aria-label="Next page">›</button>
             <button class="theme-toggle" id="themeToggle" type="button" aria-label="Switch to dark mode"><span class="theme-toggle-icon" id="themeToggleIcon">🌙</span><span id="themeToggleText">Dark</span></button>
+            <button class="state-toggle" id="stateToggle" type="button" aria-pressed="true" title="Toggle before/after state">Showing: <span id="stateToggleText">After</span></button>
             <button class="stats-button" id="statsButton" type="button">Stats</button>
           </div>
         </div>
@@ -3955,6 +4499,7 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
     let currentSearch = "";
     let selectedIndex = rows.length ? 0 : -1;
     let currentPage = 0;
+    let previewState = "after";
 
     const listEl = document.getElementById("mailList");
     const rangeEl = document.getElementById("rangeText");
@@ -3971,6 +4516,8 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
     const themeToggle = document.getElementById("themeToggle");
     const themeToggleIcon = document.getElementById("themeToggleIcon");
     const themeToggleText = document.getElementById("themeToggleText");
+    const stateToggle = document.getElementById("stateToggle");
+    const stateToggleText = document.getElementById("stateToggleText");
     const mainEl = document.querySelector(".main");
     const sidebarResizer = document.getElementById("sidebarResizer");
 
@@ -3990,7 +4537,7 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
     }
 
     function normalizedLabels(row) {
-      return (row.labels || []).map((label) => String(label).toUpperCase());
+      return previewLabels(row).map((label) => String(label).toUpperCase());
     }
 
     function hasLabel(row, label) {
@@ -4004,14 +4551,19 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
     function simulatedLabels(row) {
       const removed = new Set((row.removeLabels || []).map((label) => String(label)));
       if (row.archive) removed.add("INBOX");
+      if (row.markRead) removed.add("UNREAD");
       const labels = [...(row.labels || []), ...(row.addLabels || [])]
         .map((label) => String(label))
         .filter((label) => label && !removed.has(label));
       return [...new Set(labels)];
     }
 
+    function previewLabels(row) {
+      return previewState === "after" ? simulatedLabels(row) : (row.labels || []).map((label) => String(label));
+    }
+
     function customLabels(row) {
-      return simulatedLabels(row).filter((label) => !systemLabels.has(String(label).toUpperCase()));
+      return previewLabels(row).filter((label) => !systemLabels.has(String(label).toUpperCase()));
     }
 
     function labelFilter(label) {
@@ -4031,15 +4583,19 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
     }
 
     function isInbox(row) {
-      return simulatedLabels(row).some((label) => String(label).toUpperCase() === "INBOX") && !isTrash(row);
+      return hasLabel(row, "INBOX") && !isTrash(row);
+    }
+
+    function isUnread(row) {
+      return hasLabel(row, "UNREAD");
     }
 
     function isTrash(row) {
-      return row.trash || simulatedLabels(row).some((label) => String(label).toUpperCase() === "TRASH");
+      return (previewState === "after" && row.trash) || hasLabel(row, "TRASH");
     }
 
     function isArchive(row) {
-      return row.archive || (!isInbox(row) && !isTrash(row));
+      return (previewState === "after" && row.archive) || (!isInbox(row) && !isTrash(row));
     }
 
     function isAllMail(row) {
@@ -4053,7 +4609,7 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
         row.subject,
         row.snippet,
         row.body,
-        ...(row.labels || [])
+        ...previewLabels(row)
       ].join(" ").toLowerCase();
     }
 
@@ -4180,11 +4736,12 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
         item.className = [
           "mail-row",
           index === selectedIndex ? "selected" : "",
-          row.trash ? "trash" : ""
+          isUnread(row) ? "unread" : "read",
+          isTrash(row) ? "trash" : ""
         ].filter(Boolean).join(" ");
         item.tabIndex = 0;
         item.setAttribute("role", "button");
-        item.setAttribute("aria-label", "Open " + (row.subject || "email"));
+        item.setAttribute("aria-label", "Open " + (isUnread(row) ? "unread " : "read ") + (row.subject || "email"));
         item.dataset.index = String(index);
         item.innerHTML = renderRow(row);
         item.addEventListener("click", () => selectRow(index));
@@ -4320,6 +4877,18 @@ function renderReport({ plan, validation, before, afterInboxCount, summary, high
     themeToggle.addEventListener("click", () => {
       applyTheme(currentTheme() === "dark" ? "light" : "dark");
     });
+    function applyPreviewState(nextState) {
+      previewState = nextState === "before" ? "before" : "after";
+      stateToggle.setAttribute("aria-pressed", previewState === "after" ? "true" : "false");
+      stateToggleText.textContent = previewState === "after" ? "After" : "Before";
+      stateToggle.title = previewState === "after" ? "Showing proposed final state" : "Showing original mailbox state";
+      currentPage = 0;
+      renderCounts();
+      renderList();
+    }
+    stateToggle.addEventListener("click", () => {
+      applyPreviewState(previewState === "after" ? "before" : "after");
+    });
     prevPage.addEventListener("click", () => {
       currentPage = Math.max(0, currentPage - 1);
       renderList();
@@ -4434,11 +5003,14 @@ async function applyPlan(flags) {
   }
 
   const approved = (plan.actions || []).filter((action) => action.status === "approved");
+  const approvedLabelNames = new Set(approved.flatMap((action) => action.addLabels || []));
+  const labelsToCreate = (plan.labelsToCreate || []).filter((label) => approvedLabelNames.has(label.name));
   const request = {
     version: "0.1",
     sourcePlan: path.relative(ROOT, planPath),
     createdAt: nowIso(),
     mode: "codex-gmail-connector",
+    labelsToCreate,
     actions: approved.map((action) => ({
       messageId: action.messageId || action.threadId,
       threadId: action.threadId,
@@ -4465,13 +5037,261 @@ async function applyPlan(flags) {
     };
   }
 
+	  return {
+	    ok: true,
+	    applied: 0,
+	    approved: approved.length,
+	    request,
+	    note: "No Gmail changes were made. Use apply execute with --confirm-apply after explicit approval to process this request through the Gmail connector."
+	  };
+	}
+
+async function applyCommand(args, flags) {
+  if (args[0] === "execute") return output(await applyExecute(flags), flags);
+  if (args[0] === "receipt") return output(await applyReceipt(flags), flags);
+  return output(await applyPlan(flags), flags);
+}
+
+async function applyExecute(flags) {
+  const requestPath = normalizePath(flags.request, APPLY_REQUEST_PATH);
+  const request = readJson(requestPath);
+  if (!request?.actions || !Array.isArray(request.actions)) throw new Error("Apply execute requires a valid --request file with actions.");
+  if (request.actions.some((action) => action.trash)) throw new Error("Trash actions are disabled; refusing to execute request.");
+
+  const maxActions = flags.maxActions === "all" ? Infinity : clampInt(flags.maxActions || 25, 1, 1000000);
+  if (request.actions.length > maxActions) {
+    throw new Error(`Request has ${request.actions.length} action(s), exceeding --max-actions ${maxActions}. Increase the cap explicitly.`);
+  }
+
+  const batchSize = clampInt(flags.batchSize || 25, 1, 25);
+  const planOperations = buildApplyOperations(request, batchSize);
+  const plannedOperations = {
+    labelsToCreate: planOperations.filter((operation) => operation.tool === "gmail_create_label").length,
+    labelBatches: planOperations.filter((operation) => operation.tool === "gmail_apply_labels_to_emails").length,
+    markReadBatches: planOperations.filter((operation) => operation.receipt?.markRead).length,
+    archiveBatches: planOperations.filter((operation) => operation.tool === "gmail_archive_emails").length,
+    totalOperations: planOperations.length,
+    actions: request.actions.length,
+    batchSize
+  };
+  if (flags.dryRun) {
+    return {
+      ok: true,
+      dryRun: true,
+      request: path.relative(ROOT, requestPath),
+      plannedOperations,
+      note: "No Gmail changes were made. Rerun without --dry-run and with --confirm-apply to execute."
+    };
+  }
+  if (!flags.confirmApply) throw new Error("Refusing to execute Gmail writes without --confirm-apply.");
+  const verifyLimit = flags.verify ? clampInt(flags.verifyLimit || 25, 1, 100) : 0;
+  const progressPath = normalizePath(flags.state, path.join(RUN_DIR, "apply-state.json"));
+  const requestHash = hashText(JSON.stringify(request));
+  const existingProgress = flags.resume ? readJson(progressPath, null) : null;
+  const completedKeys = new Set(existingProgress?.requestHash === requestHash ? existingProgress.completedOperationKeys || [] : []);
+  const executed = [];
+  const operations = [];
+  const client = await createCodexAppServerClient();
+  let status = "applied";
+  let errorMessage = null;
+
+  try {
+    writeApplyProgress(progressPath, requestPath, requestHash, "running", planOperations.length, completedKeys);
+    for (const operation of planOperations) {
+      if (completedKeys.has(operation.key)) continue;
+      const result = await callGmailToolWithRetry(client, operation.tool, operation.args);
+      operations.push({ ...operation.receipt, result });
+      completedKeys.add(operation.key);
+      writeApplyProgress(progressPath, requestPath, requestHash, "running", planOperations.length, completedKeys, operation.receipt);
+    }
+
+    executed.push(...request.actions);
+  } catch (error) {
+    status = operations.length ? "partial" : "failed";
+    errorMessage = error.message;
+  } finally {
+    client.close();
+  }
+  writeApplyProgress(progressPath, requestPath, requestHash, status, planOperations.length, completedKeys, null, errorMessage);
+
+  let verification = null;
+  if (verifyLimit && executed.length && status !== "failed") {
+    const verifyClient = await createCodexAppServerClient();
+    try {
+      const ids = executed.slice(0, verifyLimit).map((action) => action.messageId || action.threadId);
+      const result = await callGmailToolWithRetry(verifyClient, "gmail_batch_read_email", { message_ids: ids });
+      verification = {
+        requested: ids.length,
+        responses: Array.isArray(result.responses) ? result.responses.length : 0,
+        result
+      };
+    } finally {
+      verifyClient.close();
+    }
+  }
+
+  const receipt = appendApplyReceipt({
+    requestPath,
+    status,
+    executor: "gmail-zero-apply-execute",
+    actions: executed.length ? executed : (operations.length ? request.actions : []),
+    result: { operations, verification, error: errorMessage },
+    note: flags.note || "Automated Gmail connector apply runner executed approved request actions."
+  });
+
+  if (errorMessage) {
+    throw new Error(`Apply execution ${status}: ${errorMessage}. Receipt: ${receipt.id}`);
+  }
+
   return {
     ok: true,
-    applied: 0,
-    approved: approved.length,
-    request,
-    note: "No Gmail changes were made. The local CLI cannot call the Codex Gmail connector directly; Codex must execute approved connector actions explicitly."
+    status,
+    receipt: receipt.id,
+    receiptPath: path.relative(ROOT, APPLY_LOG_PATH),
+    actions: executed.length,
+    operations: operations.length,
+    skippedOperations: completedKeys.size - operations.length,
+    progress: path.relative(ROOT, progressPath),
+    verification: verification ? { requested: verification.requested, responses: verification.responses } : null,
+    note: "Gmail connector write execution completed for the approved request."
   };
+}
+
+function buildApplyOperations(request, batchSize) {
+  const operations = [];
+  for (const label of request.labelsToCreate || []) {
+    const name = typeof label === "string" ? label : label.name;
+    if (!name) continue;
+    operations.push({
+      key: `create-label:${name}`,
+      tool: "gmail_create_label",
+      args: { name },
+      receipt: { tool: "gmail_create_label", label: name }
+    });
+  }
+  for (const group of groupActionsByLabelMutation(request.actions)) {
+    let index = 0;
+    for (const chunk of chunks(group.actions, batchSize)) {
+      const messageIds = chunk.map((action) => action.messageId || action.threadId);
+      const args = { message_ids: messageIds, create_missing_labels: true };
+      if (group.addLabels.length) args.add_label_names = group.addLabels;
+      if (group.removeLabels.length) args.remove_label_names = group.removeLabels;
+      operations.push({
+        key: `labels:${JSON.stringify(group.addLabels)}:${JSON.stringify(group.removeLabels)}:${index}:${messageIds.join(",")}`,
+        tool: "gmail_apply_labels_to_emails",
+        args,
+        receipt: { tool: "gmail_apply_labels_to_emails", count: chunk.length, addLabels: group.addLabels, removeLabels: group.removeLabels, markRead: group.removeLabels.includes("UNREAD") }
+      });
+      index += 1;
+    }
+  }
+  let index = 0;
+  for (const chunk of chunks(request.actions.filter((action) => action.archive), batchSize)) {
+    const messageIds = chunk.map((action) => action.messageId || action.threadId);
+    operations.push({
+      key: `archive:${index}:${messageIds.join(",")}`,
+      tool: "gmail_archive_emails",
+      args: { message_ids: messageIds },
+      receipt: { tool: "gmail_archive_emails", count: chunk.length }
+    });
+    index += 1;
+  }
+  return operations;
+}
+
+function writeApplyProgress(progressPath, requestPath, requestHash, status, totalOperations, completedKeys, lastOperation = null, error = null) {
+  writeJson(progressPath, {
+    request: path.relative(ROOT, requestPath),
+    requestHash,
+    status,
+    updatedAt: nowIso(),
+    totalOperations,
+    completedOperations: completedKeys.size,
+    completedOperationKeys: [...completedKeys],
+    lastOperation,
+    error
+  });
+}
+
+function groupActionsByLabelMutation(actions) {
+  const groups = new Map();
+  for (const action of actions) {
+    const addLabels = uniqueStrings(action.addLabels || []);
+    const removeLabels = uniqueStrings([...(action.removeLabels || []), ...(action.markRead ? ["UNREAD"] : [])]);
+    if (!addLabels.length && !removeLabels.length) continue;
+    const key = JSON.stringify({ addLabels, removeLabels });
+    if (!groups.has(key)) groups.set(key, { addLabels, removeLabels, actions: [] });
+    groups.get(key).actions.push(action);
+  }
+  return [...groups.values()];
+}
+
+function uniqueStrings(values) {
+  return [...new Set(values.map((value) => String(value || "").trim()).filter(Boolean))];
+}
+
+function chunks(items, size) {
+  const result = [];
+  for (let index = 0; index < items.length; index += size) result.push(items.slice(index, index + size));
+  return result;
+}
+
+async function applyReceipt(flags) {
+  const requestPath = normalizePath(flags.request, APPLY_REQUEST_PATH);
+  const request = readJson(requestPath);
+  if (!request?.actions) throw new Error("Apply receipt requires a valid --request file with actions.");
+  const out = normalizePath(flags.out, APPLY_LOG_PATH);
+  const status = flags.status || "applied";
+  if (!["applied", "partial", "failed"].includes(status)) throw new Error("--status must be applied, partial, or failed.");
+  const now = nowIso();
+  const resultPath = flags.result ? normalizePath(flags.result) : null;
+  const result = resultPath ? readJson(resultPath) : null;
+  const actionIds = new Set(parseCsv(flags.thread || flags.threads));
+  const actions = actionIds.size
+    ? request.actions.filter((action) => actionIds.has(action.threadId) || actionIds.has(action.messageId))
+    : request.actions;
+  if (!actions.length) throw new Error("No request actions matched the receipt selector.");
+
+  const receipt = appendApplyReceipt({
+    requestPath,
+    status,
+    executor: flags.executor || "codex-gmail-connector",
+    actions: actions.map((action) => ({
+      threadId: action.threadId,
+      messageId: action.messageId,
+      addLabels: action.addLabels || [],
+      removeLabels: action.removeLabels || [],
+      archive: Boolean(action.archive),
+      trash: Boolean(action.trash),
+      markRead: Boolean(action.markRead)
+    })),
+    result,
+    note: flags.note || "Local receipt recorded after connector execution."
+  }, out);
+  return {
+    ok: true,
+    receipt: receipt.id,
+    path: path.relative(ROOT, out),
+    status,
+    actions: actions.length,
+    note: "Receipt recorded locally. This command does not verify Gmail state by itself."
+  };
+}
+
+function appendApplyReceipt({ requestPath, status, executor, actions, result, note }, out = APPLY_LOG_PATH) {
+  const receipt = {
+    id: id("apply"),
+    createdAt: nowIso(),
+    request: path.relative(ROOT, requestPath),
+    status,
+    executor,
+    actions,
+    result,
+    note
+  };
+  ensureDir(path.dirname(out));
+  fs.appendFileSync(out, `${JSON.stringify(receipt)}\n`);
+  return receipt;
 }
 
 main();
